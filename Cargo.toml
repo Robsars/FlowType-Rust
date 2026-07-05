@@ -7,7 +7,7 @@ edition = "2021"
 # Audio
 cpal = "0.15"
 ringbuf = "0.3" 
-rubato = "0.14" # High-quality resampling
+rubato = "0.13" # High-quality resampling
 
 # Concurrency
 crossbeam-channel = "0.5"

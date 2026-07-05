@@ -102,10 +102,12 @@ mod platform {
                 let control_type = element.CurrentControlType().ok();
                 let class_name = element.CurrentClassName().map(|b| b.to_string()).unwrap_or_default();
                 let is_kbd_focusable = element.CurrentIsKeyboardFocusable().map(|b| b.as_bool()).unwrap_or(false);
+                let aria_role = element.CurrentAriaRole().map(|b| b.to_string()).unwrap_or_default();
+                let aria_role_lower = aria_role.to_lowercase();
 
                 info!(
-                    "Focused element: Name='{}', TypeID={:?}, Class='{}', KbdFocus={}",
-                    name, control_type, class_name, is_kbd_focusable
+                    "Focused element: Name='{}', TypeID={:?}, Class='{}', AriaRole='{}', KbdFocus={}",
+                    name, control_type, class_name, aria_role, is_kbd_focusable
                 );
 
                 // Not keyboard focusable → can't type here
@@ -123,9 +125,22 @@ mod platform {
                             return true;
                         }
                         // ── Document (50025) ────────────────────────────
-                        // Could be contenteditable div, Word doc, or browser page body.
-                        // Require writable ValuePattern + editor-like naming.
+                        // Could be contenteditable div, Word doc, browser page body, or chat input.
                         50025 => {
+                            // 1. AriaRole is strongly indicative (e.g. ChatGPT, modern web apps use role="textbox")
+                            if aria_role_lower == "textbox" || aria_role_lower == "searchbox" {
+                                info!("  → Document with AriaRole='{}' → accept", aria_role_lower);
+                                return true;
+                            }
+
+                            // 2. Has a TextPattern (can select/manipulate text deeply, common for contenteditable)
+                            let has_text_pattern = element.GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId).is_ok();
+                            if has_text_pattern {
+                                info!("  → Document supports TextPattern → accept");
+                                return true;
+                            }
+
+                            // 3. Fallback: ValuePattern is writable + Editor-like name
                             if let Ok(vp) = element.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId) {
                                 let read_only = vp.CurrentIsReadOnly().map(|b| b.as_bool()).unwrap_or(true);
                                 if !read_only {
@@ -133,16 +148,34 @@ mod platform {
                                         name_lower.contains("editor") ||
                                         name_lower.contains("compose") ||
                                         name_lower.contains("message body") ||
+                                        name_lower.contains("message chatgpt") ||
+                                        name_lower.contains("message claude") ||
                                         name_lower.contains("rich text") ||
                                         name_lower.contains("mail body") ||
-                                        name_lower.contains("editing");
+                                        name_lower.contains("editing") ||
+                                        name_lower.contains("type a message") ||
+                                        name_lower.contains("reply");
                                     if is_editor {
-                                        info!("  → Writable Document + editor name → accept");
+                                        info!("  → Writable Document + editor name ('{}') → accept", name_lower);
                                         return true;
                                     }
                                 }
                             }
-                            info!("  → Document without editor evidence → reject");
+                            info!("  → Document without textbox role/pattern/name evidence → reject");
+                            return false;
+                        }
+                        // ── Group (50026) ───────────────────────────────
+                        // ProseMirror frameworks (like ChatGPT) often expose as a Group with TextPattern
+                        50026 => {
+                            let class_lower = class_name.to_lowercase();
+                            if class_lower.contains("prosemirror") || class_lower.contains("editor") || aria_role_lower == "textbox" {
+                                let has_text_pattern = element.GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId).is_ok();
+                                if has_text_pattern {
+                                    info!("  → Group supports TextPattern + Editor Class ('{}') → accept", class_name);
+                                    return true;
+                                }
+                            }
+                            info!("  → Group without editor evidence → reject");
                             return false;
                         }
                         // ── Everything else → reject ─────────────────────
@@ -223,7 +256,8 @@ mod platform {
                 WindowContext::Browser => {
                     // For ANY browser: only inject if we're in a real text field
                     if self.is_text_field() {
-                        info!("📝 Browser text field → clipboard injection");
+                        info!("📝 Browser text field → attempting keyboard injection first, falling back to clipboard");
+                        if let Ok(_) = self.inject_keyboard_unicode(&text_to_inject) { return Ok(()); }
                         self.inject_clipboard(&text_to_inject)
                     } else {
                         info!("🛑 Browser: not in text field → blocking injection");
